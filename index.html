@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bien-être environnemental potentiel, France</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<style>
+html,body{height:100%;margin:0}
+body{font:14px/1.4 Arial,Helvetica,sans-serif;color:#222}
+#carte{position:absolute;inset:0}
+.cadre{position:absolute;top:12px;left:12px;width:300px;max-height:calc(100% - 24px);overflow:auto;background:#fff;border-radius:3px;border:1px solid #bbb;padding:14px 16px}
+h1{font-size:17px;line-height:1.2;margin:0 0 4px;font-weight:bold}
+.chapo{margin:0 0 12px;color:#555;font-size:13px}
+select{width:100%;font:inherit;font-size:14px;padding:6px 4px;border:1px solid #bbb;border-radius:2px;background:#fff}
+.echelle{display:flex;margin-top:10px;height:12px}
+.echelle span{flex:1}
+.bouts{display:flex;justify-content:space-between;font-size:12px;color:#555;margin-top:3px}
+.unite{font-size:12px;color:#555;margin-top:6px}
+.deps{margin-top:12px;font-size:13px}
+.deps select{margin-left:4px;font:inherit}
+.fiche{margin-top:14px;padding-top:12px;border-top:1px solid #ddd;font-size:13px}
+.fiche h2{font-size:14px;margin:0}
+.fiche .ou{color:#555;margin:2px 0 8px}
+.fiche table{width:100%;border-collapse:collapse}
+.fiche td{padding:3px 0;border-bottom:1px solid #eee}
+.fiche td+td{text-align:right;white-space:nowrap;padding-left:8px}
+.fiche .total td{font-weight:bold}
+.source{margin-top:12px;font-size:11px;color:#777}
+.bulle{position:absolute;pointer-events:none;background:#fff;border-radius:2px;border:1px solid #bbb;padding:6px 8px;font-size:12px;line-height:1.35;display:none;max-width:240px}
+.bulle b{font-size:13px}
+.maplibregl-ctrl-attrib{font:11px Arial,sans-serif}
+@media(max-width:700px){.cadre{top:auto;bottom:0;left:0;right:0;width:auto;max-height:45%;border-radius:0}}
+</style>
+</head>
+<body>
+<div id="carte"></div>
+<div class="cadre">
+  <h1>Bien-être environnemental potentiel</h1>
+  <p class="chapo">Proximité de l'eau et des espaces verts, calme et fraîcheur, par quartier (IRIS) et par carreau de 200 m.</p>
+  <select id="variable"></select>
+  <div class="echelle" id="echelle"></div>
+  <div class="bouts"><span id="gauche"></span><span id="droite"></span></div>
+  <div class="unite" id="unite"></div>
+  <div class="deps"><label>Département <select id="dep"><option value="">Toute la France</option></select></label></div>
+  <div class="fiche" id="fiche" hidden></div>
+  <div class="source">Insee Filosofi 2021 (populations légales réparties sur les logements en Guadeloupe, Guyane et à Mayotte, sans revenus), IGN BD TOPO et Plan IGN, Cerema et DRIEAT 2022 (bruit), DGAC, ESA WorldCover 2021, Landsat 2020-2025, OpenStreetMap. Chaque département d'outre-mer est classé à part de la métropole.</div>
+</div>
+<div class="bulle" id="bulle"></div>
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/pmtiles@3.2.1/dist/pmtiles.js"></script>
+<script>
+{
+// brun : situation la moins favorable, bleu-vert : la plus favorable (ColorBrewer BrBG)
+const BRBG = ["#8c510a", "#d8b365", "#f6e8c3", "#f5f5f5", "#c7eae5", "#5ab4ac", "#01665e"];
+const GRIS_MANQUE = "#c8c8c8";
+const VIOLETS = ["#f2f0f7", "#dadaeb", "#bcbddc", "#9e9ac8", "#807dba", "#6a51a3", "#4a1486"];
+// libellé, unité, sens (1 : haut favorable, -1 : bas favorable, 0 : contexte), colonne des carreaux
+const VARS = {
+  ibe: ["Indice de bien-être environnemental", "sur 100", 1, "v0"],
+  score_bleu: ["Proximité de l'eau", "score de 0 à 1", 1, "v1"],
+  score_vert: ["Végétation et espaces verts", "score de 0 à 1", 1, "v2"],
+  score_confort: ["Calme et fraîcheur", "score de 0 à 1", 1, "v3"],
+  dist_eau_m: ["Distance à l'eau ou à la mer", "m", -1],
+  t_eau_min: ["Temps de marche jusqu'à l'eau", "min", -1],
+  pct_vert: ["Part végétalisée", "%", 1],
+  t_vert_min: ["Temps de marche jusqu'à un parc ou une forêt", "min", -1],
+  pct_bruit55: ["Part exposée à 55 dB ou plus", "%", -1],
+  lst_ete: ["Température de surface en été", "°C", -1],
+  part_arbres: ["Part couverte d'arbres", "%", 1],
+  niveau_vie: ["Niveau de vie moyen", "€ par an", 0],
+  taux_pauvrete: ["Taux de pauvreté des ménages", "%", 0]
+};
+// noms des départements de la liste déroulante
+const NOMS_DEP = {"01": "Ain", "02": "Aisne", "03": "Allier", "04": "Alpes-de-Haute-Provence", "05": "Hautes-Alpes", "06": "Alpes-Maritimes", "07": "Ardèche", "08": "Ardennes", "09": "Ariège", "10": "Aube", "11": "Aude", "12": "Aveyron", "13": "Bouches-du-Rhône", "14": "Calvados", "15": "Cantal", "16": "Charente", "17": "Charente-Maritime", "18": "Cher", "19": "Corrèze", "2A": "Corse-du-Sud", "2B": "Haute-Corse", "21": "Côte-d'Or", "22": "Côtes-d'Armor", "23": "Creuse", "24": "Dordogne", "25": "Doubs", "26": "Drôme", "27": "Eure", "28": "Eure-et-Loir", "29": "Finistère", "30": "Gard", "31": "Haute-Garonne", "32": "Gers", "33": "Gironde", "34": "Hérault", "35": "Ille-et-Vilaine", "36": "Indre", "37": "Indre-et-Loire", "38": "Isère", "39": "Jura", "40": "Landes", "41": "Loir-et-Cher", "42": "Loire", "43": "Haute-Loire", "44": "Loire-Atlantique", "45": "Loiret", "46": "Lot", "47": "Lot-et-Garonne", "48": "Lozère", "49": "Maine-et-Loire", "50": "Manche", "51": "Marne", "52": "Haute-Marne", "53": "Mayenne", "54": "Meurthe-et-Moselle", "55": "Meuse", "56": "Morbihan", "57": "Moselle", "58": "Nièvre", "59": "Nord", "60": "Oise", "61": "Orne", "62": "Pas-de-Calais", "63": "Puy-de-Dôme", "64": "Pyrénées-Atlantiques", "65": "Hautes-Pyrénées", "66": "Pyrénées-Orientales", "67": "Bas-Rhin", "68": "Haut-Rhin", "69": "Rhône", "70": "Haute-Saône", "71": "Saône-et-Loire", "72": "Sarthe", "73": "Savoie", "74": "Haute-Savoie", "75": "Paris", "76": "Seine-Maritime", "77": "Seine-et-Marne", "78": "Yvelines", "79": "Deux-Sèvres", "80": "Somme", "81": "Tarn", "82": "Tarn-et-Garonne", "83": "Var", "84": "Vaucluse", "85": "Vendée", "86": "Vienne", "87": "Haute-Vienne", "88": "Vosges", "89": "Yonne", "90": "Territoire de Belfort", "91": "Essonne", "92": "Hauts-de-Seine", "93": "Seine-Saint-Denis", "94": "Val-de-Marne", "95": "Val-d'Oise", "971": "Guadeloupe", "972": "Martinique", "973": "Guyane", "974": "La Réunion", "976": "Mayotte"};
+// seuils de couleur et emprises des départements, calculés par donnees_carte.py
+let STATS = null;
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const nombre = v => v == null ? "non renseigné" : Math.abs(v) >= 1000 ? Math.round(v).toLocaleString("fr-FR") : (Math.round(v * 100) / 100).toLocaleString("fr-FR");
+let pret = false;
+
+async function charger(f) {
+  const r = await fetch(f);
+  if (!r.ok) throw new Error(f + " : " + r.status);
+  return r.json();
+}
+
+// bornes de 7 classes réunissant chacune environ 1/7 des habitants
+function bornes(v) {
+  return STATS.bornes[v];
+}
+
+function couleurs(v) {
+  const s = VARS[v][2];
+  if (s === 0) return VIOLETS;
+  return s === 1 ? BRBG : BRBG.slice().reverse();
+}
+
+function remplissage(prop, b, c) {
+  const e = ["step", ["get", prop], c[0]];
+  b.forEach((x, i) => e.push(x, c[i + 1]));
+  // valeur manquante en gris, signalée sous la légende
+  return ["case", ["==", ["get", prop], null], GRIS_MANQUE, e];
+}
+
+function afficher(v) {
+  const b = bornes(v), c = couleurs(v);
+  map.setPaintProperty("iris", "fill-color", remplissage(v, b, c));
+  map.setPaintProperty("communes", "fill-color", remplissage(v, b, c));
+  const col = VARS[v][3];
+  map.setLayoutProperty("carreaux", "visibility", col ? "visible" : "none");
+  if (col) map.setPaintProperty("carreaux", "fill-color", remplissage(col, v.startsWith("score_") ? b.map(x => x * 100) : b, c));
+  map.setPaintProperty("iris", "fill-opacity", col ? ["interpolate", ["linear"], ["zoom"], 11, 0.78, 12.5, 0] : 0.78);
+  document.getElementById("echelle").innerHTML = c.map(x => `<span style="background:${x}"></span>`).join("");
+  const s = VARS[v][2];
+  document.getElementById("gauche").textContent = s === 0 ? "plus bas" : "moins favorable";
+  document.getElementById("droite").textContent = s === 0 ? "plus haut" : "plus favorable";
+  const classes = STATS.fixes.includes(v) ? "classes de largeur fixe, la première sans exposition." : "chaque couleur regroupe un septième des habitants.";
+  document.getElementById("unite").textContent = `Seuils de ${nombre(b[0])} à ${nombre(b[b.length - 1])} (${VARS[v][1]}) ; ${classes} Gris : non renseigné.`;
+}
+
+function fiche(p) {
+  const f = document.getElementById("fiche");
+  const ligne = (v, gras) => `<tr${gras ? ' class="total"' : ""}><td>${esc(VARS[v][0])}</td><td>${esc(nombre(p[v]))} ${esc(p[v] == null || VARS[v][1] === "sur 100" || VARS[v][1].startsWith("score") ? "" : VARS[v][1])}</td></tr>`;
+  // une commune (petites échelles) n'a pas de nom d'IRIS : ses valeurs sont la moyenne de ses IRIS pondérée par les habitants
+  const titre = p.nom_iris ?? p.nom_commune;
+  f.innerHTML = `<h2>${esc(titre)}</h2><div class="ou">${p.nom_iris == null ? "commune, moyenne de ses quartiers, " : p.nom_iris === p.nom_commune ? "" : esc(p.nom_commune) + ", "}${esc(nombre(Math.round(p.population)))} habitants</div><table>${ligne("ibe", true)}${["score_bleu", "score_vert", "score_confort"].map(v => ligne(v)).join("")}${["dist_eau_m", "t_eau_min", "pct_vert", "t_vert_min", "pct_bruit55", "lst_ete", "niveau_vie"].map(v => ligne(v)).join("")}</table>`;
+  f.hidden = false;
+}
+
+// les tuiles sont lues par morceaux dans les fichiers .pmtiles
+const protocole = new pmtiles.Protocol();
+maplibregl.addProtocol("pmtiles", protocole.tile);
+const tuiles = f => "pmtiles://" + new URL(f, location.href).href;
+
+const map = new maplibregl.Map({
+  container: "carte",
+  style: "https://data.geopf.fr/annexes/ressources/vectorTiles/styles/PLAN.IGN/gris.json",
+  center: [2.6, 46.5], zoom: 5.4, minZoom: 4.5, maxZoom: 16, attributionControl: false
+});
+map.addControl(new maplibregl.NavigationControl({showCompass: false}), "top-right");
+map.addControl(new maplibregl.ScaleControl({unit: "metric"}), "bottom-right");
+map.addControl(new maplibregl.AttributionControl({compact: true, customAttribution: "IGN, Insee, Cerema"}));
+
+map.on("load", async () => {
+  for (const l of map.getStyle().layers) {
+    // relief et limites administratives du fond masqués : la carte trace ses propres limites de départements
+    if (/^oro|cote de courbe|point coté|^limite admin/.test(l.id)) map.setLayoutProperty(l.id, "visibility", "none");
+  }
+  // les aplats passent sous l'eau, les routes, le bâti et les noms du Plan IGN
+  const dessous = map.getStyle().layers.find(l => l.id === "hydro surfacique").id;
+  STATS = await charger("stats.json");
+  const liste = document.getElementById("dep");
+  for (const d of Object.keys(STATS.emprises).sort()) liste.add(new Option(d + " " + (NOMS_DEP[d] || ""), d));
+  map.addSource("communes", {type: "vector", url: tuiles("communes.pmtiles")});
+  map.addSource("iris", {type: "vector", url: tuiles("iris.pmtiles")});
+  map.addSource("departements", {type: "vector", url: tuiles("departements.pmtiles")});
+  map.addSource("carreaux", {type: "vector", url: tuiles("carreaux.pmtiles")});
+  // communes jusqu'au zoom 9, IRIS ensuite
+  map.addLayer({id: "communes", type: "fill", source: "communes", "source-layer": "communes", maxzoom: 9, paint: {"fill-color": "#ccc", "fill-opacity": 0.78}}, dessous);
+  map.addLayer({id: "iris", type: "fill", source: "iris", "source-layer": "iris", minzoom: 9, paint: {"fill-color": "#ccc", "fill-opacity": 0.78}}, dessous);
+  map.addLayer({id: "carreaux", type: "fill", source: "carreaux", "source-layer": "carreaux", minzoom: 11, paint: {"fill-color": "#ccc", "fill-opacity": ["interpolate", ["linear"], ["zoom"], 11, 0, 12.5, 0.8]}}, dessous);
+  map.addLayer({id: "iris-trait", type: "line", source: "iris", "source-layer": "iris", minzoom: 10, paint: {"line-color": "#555", "line-width": 0.4, "line-opacity": 0.35}}, dessous);
+  // limites des départements : trait sombre continu au-dessus de tout, plus épais en zoomant
+  map.addLayer({id: "departements", type: "line", source: "departements", "source-layer": "departements", paint: {"line-color": "#222", "line-opacity": 0.9, "line-width": ["interpolate", ["linear"], ["zoom"], 5, 1.2, 9, 2.2, 12, 3]}});
+  map.addLayer({id: "choisi", type: "line", source: "iris", "source-layer": "iris", minzoom: 9, paint: {"line-color": "#111", "line-width": 2}, filter: ["==", ["get", "code_iris"], ""]});
+  map.addLayer({id: "choisi-commune", type: "line", source: "communes", "source-layer": "communes", maxzoom: 9, paint: {"line-color": "#111", "line-width": 2}, filter: ["==", ["get", "code_insee"], ""]});
+  pret = true;
+  const sel = document.getElementById("variable");
+  sel.innerHTML = Object.entries(VARS).map(([k, v]) => `<option value="${k}">${esc(v[0])}</option>`).join("");
+  sel.addEventListener("change", () => afficher(sel.value));
+  afficher("ibe");
+});
+
+const bulle = document.getElementById("bulle");
+map.on("mousemove", e => {
+  const f = pret && map.queryRenderedFeatures(e.point, {layers: ["iris", "communes"]})[0];
+  if (!f) { bulle.style.display = "none"; return; }
+  const v = document.getElementById("variable").value;
+  const q = f.properties;
+  bulle.innerHTML = `<b>${esc(q.nom_commune)}</b><br>${q.nom_iris == null || q.nom_iris === q.nom_commune ? "" : esc(q.nom_iris) + "<br>"}${esc(VARS[v][0])} : ${esc(nombre(f.properties[v]))}`;
+  bulle.style.left = e.point.x + 14 + "px";
+  bulle.style.top = e.point.y + 14 + "px";
+  bulle.style.display = "block";
+});
+map.on("mouseout", () => { bulle.style.display = "none"; });
+map.on("click", e => {
+  const f = pret && map.queryRenderedFeatures(e.point, {layers: ["iris", "communes"]})[0];
+  if (!f) return;
+  map.setFilter("choisi", ["==", ["get", "code_iris"], f.properties.code_iris ?? ""]);
+  map.setFilter("choisi-commune", ["==", ["get", "code_insee"], f.properties.code_iris == null ? f.properties.code_insee : ""]);
+  fiche(f.properties);
+});
+document.getElementById("dep").addEventListener("change", e => {
+  const b = STATS.emprises[e.target.value];
+  if (b) map.fitBounds([[b[0], b[1]], [b[2], b[3]]], {padding: 30});
+  else map.flyTo({center: [2.6, 46.5], zoom: 5.4});
+});
+}
+</script>
+</body>
+</html>
