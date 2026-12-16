@@ -1,0 +1,18 @@
+# données brutes et intermédiaires : recréées par la chaîne
+donnees/
+# mémoire source, en PDF et en texte
+*.pdf
+DEFRANCHI-*.txt
+# résultats lourds (environ 1 Go) et journaux de calcul
+resultats/*.gpkg
+resultats/ibe_iris_69.csv
+resultats/sorties/
+resultats/journal_boucle.txt
+# anciennes versions et fichiers de travail
+outils/carte_modele.html
+outils/audit_tmp/
+chaine/rattrapage.py
+__pycache__/
+# tuiles de la carte (environ 110 Mo) : publiées sur la branche gh-pages par outils/publier_carte.py
+outils/carte/*.pmtiles
+outils/carte/*.mbtiles*
